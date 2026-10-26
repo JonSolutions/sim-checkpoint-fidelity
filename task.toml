@@ -1,0 +1,45 @@
+schema_version = "1.4"
+
+artifacts = ["/app/simqueue"]
+
+[task]
+name = "afterquery/sim-checkpoint-fidelity"
+description = "Repair a priority-with-aging job-scheduling simulator so that checkpointing a run and resuming it -- possibly through several successive checkpoints -- always reproduces exactly the schedule a single uninterrupted run of the same scenario would have produced."
+authors = [{ name = "Yasharth Singh", email = "yasharthsingh1777@gmail.com" }]
+keywords = ["discrete-event-simulation", "state-consistency", "reproducibility", "checkpoint-resume", "applied-mathematics"]
+
+[metadata]
+author_name = "Yasharth Singh"
+author_email = "yasharthsingh1777@gmail.com"
+author_organization = "Independent Researcher"
+author_profile = "Independent software engineer with a background in Python backend systems, simulation, and automated testing; no institutional research affiliation."
+conflicts_of_interest = "None"
+domain = "mathematical-sciences"
+field = "applied-mathematics"
+subfield = "discrete-event simulation state consistency and re-entrant scheduling reproducibility"
+category = "Science"
+subcategory = "Applied Mathematics & Scientific Computing"
+tags = ["discrete-event-simulation", "state-consistency", "reproducibility", "checkpoint-resume", "applied-mathematics"]
+expert_time_estimate_hours = 7
+relevant_experience = "Several years of professional Python development building backend services, simulation tooling, and automated test suites. For this task specifically: built a differential test harness comparing a continuous run against a checkpointed-and-resumed run of the same scenario (including chained checkpoints) to expose exactly where the two diverge, wrote an independently structured second implementation of the base scheduling rule (a heapq-driven event queue rather than the reference's repeated linear scan) and fuzz-tested it against the reference over 200 randomized scenarios with zero mismatches, and empirically measured -- rather than assumed -- which hidden scenarios actually discriminate each of the two planted defects (see authoring/evidence/baseline_matrix.md)."
+difficulty_explanation = "The package runs to completion on every input and returns a plausible-looking schedule -- it never crashes and there is no error status to notice. The base scheduling rule (priority with aging, non-preemptive, deterministic tie-breaks) is genuinely simple to get right in a single continuous run, and the shipped package does get it right in that mode. The actual difficulty is entirely in what happens across a checkpoint boundary, and it comes from two independent, non-formulaic defects that don't show up unless you specifically go looking for state-handling bugs rather than scheduling-logic bugs. First, the exported checkpoint state folds each waiting job's priority into a single number computed at the moment of the checkpoint, rather than carrying the raw arrival time and class forward -- so a resumed run keeps ranking pre-checkpoint jobs by a priority that stopped updating the instant the checkpoint was taken, even though newly arriving jobs are still ranked correctly against the current clock. This only produces a visibly wrong schedule when a checkpoint lands with enough of a time gap before the next real scheduling decision that two waiting jobs' relative priority would have flipped by aging in between -- most checkpoints don't happen to create that gap, so this defect is invisible on the majority of inputs. Second, independently, resuming has a special-cased routine for servers that finish exactly on the checkpoint instant, and that routine reconstructs which server frees up in which order differently than the main event loop does everywhere else -- invisible unless a checkpoint happens to land exactly when two or more servers complete simultaneously with jobs still waiting, which takes deliberate construction to trigger reliably (see authoring/evidence/baseline_matrix.md for how that was confirmed empirically rather than assumed). Neither defect is a named algorithm gone wrong; both are exactly the kind of state-handling bug that only shows up by constructing the right scenario and diffing two runs against each other, never by recalling a formula. This is the kind of work a backend or simulation engineer does whenever a system needs to support pausing and resuming (or migrating, or forking alternate continuations) without silently changing behavior: building a differential check between the interrupted and uninterrupted paths and using it to localize exactly where re-entry state diverges from live state. Data is fully synthetic and fully deterministic -- there is no randomness anywhere in this task's domain, so there is no seed to disclose and nothing here is graded on a tolerance; every check is an exact match."
+solution_explanation = "The reference implementation (solution/reference_engine.py) makes checkpoint export carry only raw ingredients for each waiting job (arrival_time, class, service_time) rather than a precomputed priority figure, so every priority computation anywhere in the codebase -- whether during a continuous run or immediately after a resume -- goes through the same formula against the current simulation clock. The second fix removes resume's separate boundary-handling routine entirely: reconstructing busy/idle servers from state and then calling the exact same event-processing loop used everywhere else (rather than a parallel, subtly different implementation of 'catch up on servers that finished exactly at the checkpoint instant') makes the checkpoint boundary a non-event from the scheduler's point of view, which is what makes it correct by construction rather than by patching the specific reordering symptom. The reference does not claim these are the only two ways a checkpoint/resume implementation could go wrong, only that this fix satisfies the disclosed contract -- including chained checkpoints and simultaneous-completion boundaries -- on every scenario tested against it."
+verification_explanation = "The verifier runs in a separate, network-isolated container and never imports or executes the repaired package in the same process that writes the reward file: every invocation happens in a subprocess that has dropped privileges to an unprivileged system account (uid 10001) before touching /app/simqueue. All twelve hidden scenarios are hand-specified, fixed payloads -- there is no procedural generator and no randomness anywhere in this task's domain, so there is nothing to seed and no statistical tolerance involved anywhere. Nine give broad coverage across server counts, job mixes, and checkpoint placement; three (`boundary-tie-1`, `boundary-tie-2`, `boundary-tie-chained`) are specifically engineered to land a checkpoint exactly on a simultaneous multi-server completion, because an earlier attempt at varying the first nine's checkpoint timing more loosely was measured, empirically, not to land on that condition reliably (see authoring/evidence/baseline_matrix.md for the actual pass/fail table this claim is based on, including a full ablation over each defect fixed in isolation). Two independent checks apply to every scenario: tests/independent_sim.py recomputes the continuous-mode ground truth using a structurally different implementation (a heapq-based event queue that pushes completion events only once a job is actually assigned, rather than the reference's repeated linear scan over busy servers and pending arrivals) and is fuzz-tested against the reference over 200 randomized scenarios with zero mismatches, which the repaired package's own continuous-mode output must match exactly -- this catches a wrong base scheduling rule independent of checkpointing. Separately, tests/checker.py's fidelity check requires the repaired package's own checkpoint(-plus-chained-resume) output to match the repaired package's own continuous-mode output exactly on the same scenario -- this targets the checkpoint-state defects specifically, independent of whether the base rule is right, since that's already covered by the first check. A third structural check (also in tests/checker.py) recomputes, directly from the returned schedule, that every job is scheduled exactly once, that no server is ever double-booked, and that every completion_time equals its own start_time plus that job's service_time. Both the module interface (simqueue.engine's three functions) and the CLI (python -m simqueue.cli) are exercised, along with a determinism check and a finite-JSON-number check. The verifier never uses the reference solution's own output as ground truth for any instance."
+
+[verifier]
+timeout_sec = 900.0
+environment_mode = "separate"
+
+[verifier.environment]
+network_mode = "no-network"
+
+[agent]
+timeout_sec = 14400.0
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 10240
+gpus = 0
+network_mode = "public"
